@@ -1,47 +1,165 @@
-# Cellxplorer
+<h1 align="center"><img src="frontend/public/app-icon.png" width="36" alt=""> CellXplorer</h1>
 
-Single-user, local web app for organizing, analyzing, comparing and
-revisiting battery-cycling data. Built per [SPEC.md](spec.md) around the
-open-source **NewareNDA** parser for Neware sources and an independently
-authored BioLogic `.mpr` reader. The same Cell/source workflow imports Neware
-`.nda`, `.ndax`, structured Neware Excel `.xlsx`, BioLogic GCPL, CP, OCV and MB
-`.mpr`, Maccor cycling exports (`.txt`, `.csv`, structured `.xlsx`), and native
-Maccor 4608 numbered channel files such as `.060`. The native reader supports
-verified 5 A and 50 A profiles, flat loops, recorded cycle advances, and linked
-subroutines and restarts. Time-series exports with only voltage, current and
-elapsed time supply measured curves. Complete-cycle summaries require recorded
-charge and discharge intervals with usable capacity data.
-Maccor imports use an explicitly labelled active-material mass first. When the
-file has no labelled mass, CellXplorer treats a positive `SCap` as grams and
-converts it to mg. You can override the mass during import or in Cell editing.
-Clearing the override restores the source default.
-Verified GCPL runs provide cycling data; CP and OCV provide voltage curves.
-Supported MB layouts provide voltage/time and voltage/capacity with EIS operations
-excluded and visible gaps across omissions. MB capacity omits boundary intervals
-that cannot be assigned to an ordinary operation. Arbitrary Excel
-workbooks, `.mpt` files, and unsupported MPR techniques are not supported.
+<p align="center"><strong>Battery cycling analysis for Windows</strong><br>
+Compare cells across instruments, inspect individual cycles and share an interactive report.</p>
 
-## Run on Windows
+<p align="center">
+  <a href="https://github.com/mattiafelice-palermo/cellxplorer/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="#a-first-comparison">Quick start</a> ·
+  <a href="#supported-files">Supported files</a> ·
+  <a href="#run-from-source">Run from source</a>
+</p>
 
-The easiest way to launch the development web app is:
+[![CellXplorer Cycles view with nine cells in three groups. Mean discharge capacity falls fastest for the reference group over 100 cycles. Shaded bands show variation between replicates.](docs/showcase/replicate-comparison.png)](docs/showcase/replicate-comparison.png)
+
+**Does the difference between formulations exceed the variation between cells?**
+Here each line follows three cells through 100 cycles. The shaded bands show one standard deviation
+around each group mean. Switch to individual traces to see whether a single cell is driving a trend.
+
+*These screenshots show the real app built from `main`. All nine cells, their names and their
+measurements are synthetic. The latest stable installer may have fewer features.*
+
+## A first comparison
+
+1. In **Cell Database**, choose **Load cells**. If a test restarted in a new file, link the files in
+   order under the same physical cell. Check the active material mass before comparing values in mAh/g.
+2. Select the cells tested under the same conditions and use **Replicate** to group them. Create a
+   **New analysis** with the groups you want to compare.
+3. In **Cycles**, choose discharge capacity or capacity retention. Show individual cells, group means
+   or both. Choose a standard deviation, standard error, range or percentile band.
+4. In **Time / capacity**, enter a cycle number to examine the curves behind a change in capacity.
+   Save the plots together so you can return to the same cells, settings and cycle selection.
+
+## Explore a cycling run
+
+Select a screenshot to open it at full size.
+
+| Find the relevant cells | Inspect the test protocol |
+| --- | --- |
+| [![Cell Database showing nine synthetic cells, their cycle counts, capacities and import status](docs/showcase/cell-database.png)](docs/showcase/cell-database.png) | [![The voltage and current of a synthetic cell on a common time axis over four cycles](docs/showcase/voltage-current.png)](docs/showcase/voltage-current.png) |
+| Check which cells are ready and which files need updating. Organize cells in projects without duplicating the originals. | Stack current below voltage to match changes in the voltage trace to charge, discharge and rest steps. |
+| **Compare the same cycle** | **Look for shifts in the peaks** |
+| [![Charge and discharge voltage against specific capacity at cycle 80 for one cell from each group](docs/showcase/voltage-profiles.png)](docs/showcase/voltage-profiles.png) | [![Discharge differential capacity against voltage with three traces, a smoothing control and mass normalization](docs/showcase/differential-capacity.png)](docs/showcase/differential-capacity.png) |
+| Overlay cycle 80 for one cell from each group. Read how much capacity each cell delivers across the voltage window. | Switch those cells to **dQ/dV** to compare peak positions. Choose the charge or discharge branch and adjust smoothing. |
+
+For more detailed comparisons, isolate protocol **Steps**, examine **C-rate** and **Chargeability**,
+or use suitable pulse data to estimate direct current internal resistance (**DCIR**).
+**Recap** puts capacity, efficiency, fade and cycle counts side by side.
+
+## Share a result
+
+Export a figure as **PNG**, take the plotted values into a spreadsheet as **CSV**, or choose
+**Portable report** to save selected plots in a single **HTML** file. A colleague can open it in
+a browser, zoom into the curves and export CSV data without installing CellXplorer.
+
+<details>
+<summary><strong>See the standalone report and how to reopen an analysis</strong></summary>
+
+[![Standalone HTML report showing a saved-plot list, interactive capacity curves, CSV export and a summary of the cells](docs/showcase/portable-report.png)](docs/showcase/portable-report.png)
+
+A linked report identifies the source files by path and checksum. A self-contained report can
+also carry the original files. Import the report into CellXplorer to recover the analysis,
+its settings and the source references. Recomputing requires access to the matching source data.
+
+**Before sharing**, check sample labels and file paths. Reports retain metadata and source
+references even when you leave out the originals.
+[Portable report format and import behavior](docs/portable-analysis-html.md)
+
+</details>
+
+## Supported files
+
+| Instrument | Input | What you can analyze |
+| --- | --- | --- |
+| **Neware** | `.nda`, `.ndax`, structured Neware `.xlsx` | Cycling data and recorded time series. Neware binary files use the NewareNDA parser. |
+| **BioLogic** | Supported GCPL, CP, OCV and MB `.mpr` layouts | GCPL cycling, CP and OCV voltage traces, and MB voltage against time or capacity. CP can yield complete cycles when charge and discharge can be paired. |
+| **Maccor** | Cycling exports in `.txt`, `.csv` or structured `.xlsx`, and verified 4608 numbered channel files such as `.060` | Recorded curves and, when the data allow, complete cycles. The native reader supports verified 5 A and 50 A profiles, flat loops, recorded cycle advances, linked subroutines and restarts. |
+
+A voltage trace can be useful even when a complete cycle cannot be reconstructed. Cycle summaries
+need identifiable charge and discharge intervals with usable capacity data. Arbitrary Excel sheets,
+BioLogic `.mpt` files and unverified MPR techniques are outside the supported formats.
+
+<details>
+<summary><strong>BioLogic gaps and Maccor mass normalization</strong></summary>
+
+- The independent BioLogic reader excludes impedance operations from supported MB runs and
+  preserves visible gaps. It omits capacity intervals that cannot be assigned to an ordinary
+  operation at a boundary. OCV alone supplies no complete cycles.
+- For Maccor files, an explicitly labeled active material mass takes priority. Otherwise
+  CellXplorer interprets a positive `SCap` as grams and converts it to milligrams. Override mass
+  during import or when editing the cell. Clearing the override restores the source value.
+
+</details>
+
+## How the library works
+
+CellXplorer keeps a single-user library on your computer. Each physical **Cell** has one ordered
+chain of source files. Projects, folders, replicate groups and analyses refer to those cells.
+An analysis records its selection, settings and the versions of the data behind its plots.
+CellXplorer flags changed, missing or outdated sources so you can choose when to relink or recompute.
+
+The optional **AI connection** uses the Model Context Protocol (MCP) and starts switched off.
+If you enable it, a connected client can read cell names, values and figures in its allowed scope.
+Information it reads can go to the client’s AI provider. Review the scope and permissions in
+**Settings → AI connection** before connecting a client.
+
+<details>
+<summary><strong>Windows editions, storage and backups</strong></summary>
+
+| Edition | Update channel | Default library |
+| --- | --- | --- |
+| CellXplorer | Stable | `%USERPROFILE%\.cellxplorer` |
+| CellXplorer Beta | Preview | `%USERPROFILE%\.cellxplorer-beta` |
+| CellXplorer Alpha | Early builds | `%USERPROFILE%\.cellxplorer-alpha` |
+
+Each edition installs and updates independently. Stable can offer a separate Beta installer
+after confirmation. Beta can start empty or take a one-time snapshot of a verified Stable
+library. Alpha can copy a verified Stable or Beta library, keep its current library or start
+empty. Starting empty in Alpha requires a data-loss acknowledgement. Copies leave the source
+library intact and do not synchronize afterward. Managed imports in a copied library use the
+destination edition’s own `imports` directory.
+
+Set `CELLXPLORER_DATA` to select a separate library for development or tests. Each library has a
+versioned SQLite database (`cellxplorer.db`) and regenerable Parquet files under `cache/`, keyed
+by source hash and parser and calculation versions. CellXplorer backs up existing databases
+under `backups/` before migration. Newer, unknown or damaged databases open in read-only
+compatibility mode.
+
+</details>
+
+## Run from source
+
+For the [Windows installer](https://github.com/mattiafelice-palermo/cellxplorer/releases/latest),
+download the `x64-setup.exe` asset. For development, install Python 3.12+ and Node.js with npm,
+then run these commands from the repository root in PowerShell.
 
 ```powershell
+python -m pip install -r backend\requirements.txt
 .\scripts\start-webapp.cmd
 ```
 
-This starts the backend and Vite frontend together, opens the app in your browser, and stops both
-processes when you press `Ctrl+C`. The default URLs are `http://127.0.0.1:5173` for the frontend
-and `http://127.0.0.1:8642` for the backend API.
+The launcher installs missing frontend dependencies, starts FastAPI on `127.0.0.1:8642`
+and opens Vite at `http://127.0.0.1:5173`. Press `Ctrl+C` to stop both processes.
 
-To build the installable Windows application:
+<details>
+<summary><strong>Manual build and Windows packaging</strong></summary>
+
+To serve a production frontend build through FastAPI on the default local port, stop the
+development launcher first. With the Python dependencies installed, run the following.
 
 ```powershell
-.\scripts\build-app.cmd
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+python run.py
 ```
 
-The installer is created under `src-tauri\target\release\bundle\nsis`.
+Open `http://127.0.0.1:8642`. The development launcher sets up a per-run API token.
+Running `python run.py` on its own does not set that token.
 
-To build a specific application channel from the shared pipeline:
+To package the Windows application, follow the
+[build prerequisites](docs/local-development.md) and run `.\scripts\build-app.cmd`.
+The NSIS installer appears in `src-tauri\target\release\bundle\nsis`.
+To build a specific edition use one of these commands.
 
 ```powershell
 .\scripts\build-app.ps1 -Channel stable
@@ -49,91 +167,16 @@ To build a specific application channel from the shared pipeline:
 .\scripts\build-app.ps1 -Channel alpha
 ```
 
-See [`docs/local-development.md`](docs/local-development.md) for options, troubleshooting, and
-the manual fallback.
+</details>
 
-## Stable, Beta, and Alpha editions
+### Code map
 
-CellXplorer is available as separate Windows applications:
+- [Models](backend/app/models.py) define cells, source chains, groups and analyses. The internal
+  `Test` and `TestFile` rows preserve compatibility with earlier libraries.
+- [Services](backend/app/services/) handle parsing, stitching, caching, calculation and plotting.
+  [Parsing dispatch](backend/app/services/parsing.py) is the single entry point for NewareNDA.
+- [FastAPI routes](backend/app/routers/) expose the local API. The [frontend](frontend/src/pages/)
+  and [analysis editor](frontend/src/features/analyses/editor/) provide the interactive workspace.
 
-- **CellXplorer** receives Stable updates and stores data under
-  `%USERPROFILE%\.cellxplorer`.
-- **CellXplorer Beta** is an opt-in preview application with separate Windows identity,
-  installation, updater, and `%USERPROFILE%\.cellxplorer-beta` data root.
-- **CellXplorer Alpha** is a fully isolated early-build application with its own Windows identity,
-  installation, deep link, purple branding, and `%USERPROFILE%\.cellxplorer-alpha` data root.
-
-Stable can notify you when a Beta preview is available and, after explicit confirmation, launch
-the separate Beta installer. Installing Beta does not replace Stable or its library. Once Beta is
-installed, it updates itself from the Beta channel; Stable never updates the installed Beta copy.
-On Beta's first launch you choose whether to copy a safe snapshot of the Stable library or start
-empty. The two libraries remain independent afterward.
-
-On Alpha's first launch you can **Copy Stable library**, **Copy Beta library**, **Keep current Alpha
-library**, or **Start empty**. Alpha/Beta setup offers only verified installed source editions;
-a verified single-edition installation opens its current or pristine library automatically unless
-setup needs recovery. Starting empty in Alpha requires an explicit data-loss acknowledgement.
-Alpha copies are one-time snapshots: the selected source is not modified, managed
-imports are rewritten into `%USERPROFILE%\.cellxplorer-alpha\imports`, and Alpha never synchronizes
-with Stable or Beta afterward. It uses the dedicated `release-channels/alpha/latest.json` feed and
-the same standard updater state as Stable and Beta; Alpha versions are exact dotted
-`MAJOR.MINOR.PATCH-alpha.N` prereleases.
-
-## Manual run
-
-```bash
-pip install -r backend/requirements.txt   # Python 3.12+
-python run.py                             # → http://127.0.0.1:8642
-```
-
-The frontend is prebuilt in `frontend/dist` and served by FastAPI. To rebuild it manually:
-`cd frontend && npm.cmd run build`.
-
-Optional demo dataset (synthetic cells, clearly named `DEMO-*`):
-
-```bash
-python backend/seed_demo.py
-```
-
-Stable app state lives in `%USERPROFILE%\.cellxplorer`; Beta app state lives in
-`%USERPROFILE%\.cellxplorer-beta`; Alpha app state lives in `%USERPROFILE%\.cellxplorer-alpha`.
-`CELLXPLORER_DATA` overrides any root for development and tests. Each root contains
-`cellxplorer.db` (SQLite) and `cache/` (Parquet, keyed by file hash + parser/calc versions). Raw
-cycler files stay wherever they are — referenced by content hash, never copied, except app-managed
-imports selected for the explicit Stable-to-Beta or Stable/Beta-to-Alpha snapshot.
-
-The SQLite schema is explicitly versioned. Existing databases are backed up
-under `backups/` and migrated before normal background services start; newer,
-unknown, or damaged databases open in read-only compatibility mode.
-
-Analyses can be exported as a single portable HTML report. It opens without
-CellXplorer, supports CSV and optional original-file extraction, and can be
-imported back with its cell records, source links or embedded originals, saved plots, settings,
-and provenance. Regenerable Parquet caches are deliberately not duplicated in the report.
-See [`docs/portable-analysis-html.md`](docs/portable-analysis-html.md).
-
-## Architecture in one paragraph
-
-There is one canonical library whose scientific object is the physical **Cell**. A Cell owns one
-ordered chain of original `SourceFile` records, allowing interrupted and restarted cycler runs to
-be viewed continuously without modifying the original files. The existing `Test`/`TestFile` tables
-remain internal compatibility storage for that chain; normal Cells use one internal Test row, and
-Test is not a user-facing grouping or analysis concept. Everything else references Cells: folders
-and projects organize them, replicate groups are thin ordered sets, and analyses are persistent
-recipes with explicit frozen selections and pinned provenance. Aggregation is computed at render
-time. Nothing recomputes silently—moved, changed, offline, or version-stale sources surface as
-explicit status and recompute actions.
-
-## Layout
-
-- `backend/app/models.py` — relational schema, including the internal source-chain compatibility rows
-- `backend/app/services/` — `parsing.py` (central dispatch and the only NewareNDA import),
-  `biologic_mpr.py`/`biologic_gcpl.py` (independent BioLogic MPR/GCPL adapter;
-  the verified layout exposes bounded metadata and remains metadata-only until
-  an independently verified full-cycle identity is available),
-  `maccor_text.py` and `maccor_binary.py` (Maccor exports and channel files),
-  `cache.py` (versioned Parquet), `calc.py` (per-cycle derivations),
-  `stitch.py` (multi-source Cell chains), `scanner.py` (background scans/relink),
-  `analysis_engine.py` (analysis compute engine)
-- `backend/app/routers/` — REST API (`/api/...`)
-- `frontend/src/pages/` — Inbox, Library, Projects, Analysis editor, and settings
+[Domain model](spec.md) · [Development and troubleshooting](docs/local-development.md) ·
+[Architecture notes](docs/agent-knowledge/README.md)
